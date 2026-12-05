@@ -1,0 +1,18 @@
+{
+  "name": "GlassFlow — Glass Business & Customer Ordering",
+  "short_name": "GlassFlow",
+  "description": "Cross-platform glass fabrication ordering, quotation, live tracking, invoicing, and payment ledger app.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f7f9",
+  "theme_color": "#0f172a",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/static/icons/glassflow-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

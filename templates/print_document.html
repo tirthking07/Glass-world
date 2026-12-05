@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ 'TAX INVOICE' if doc_type == 'invoice' else 'QUOTATION' }} — {{ order.invoice_number or order.order_number }}</title>
+  <style>
+    :root {
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #cbd5e1;
+      --bg: #f8fafc;
+      --accent: #0284c7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--ink);
+      background: #e2e8f0;
+      line-height: 1.45;
+    }
+    .sheet {
+      max-width: 860px;
+      margin: 0 auto;
+      background: #fff;
+      border-radius: 10px;
+      padding: 32px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.1);
+    }
+    .toolbar {
+      max-width: 860px;
+      margin: 0 auto 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .btn {
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-secondary { background: #fff; color: var(--ink); border: 1px solid var(--border); }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      gap: 20px;
+      border-bottom: 2px solid var(--ink);
+      padding-bottom: 18px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+    .brand h1 { margin: 0 0 4px; font-size: 22px; }
+    .brand p { margin: 2px 0; color: var(--muted); font-size: 13px; }
+    .doc-meta { text-align: right; }
+    .doc-type {
+      display: inline-block;
+      background: var(--ink);
+      color: #fff;
+      padding: 4px 12px;
+      border-radius: 4px;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .doc-meta p { margin: 2px 0; font-size: 13px; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .box h3 {
+      margin: 0 0 6px;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .box p { margin: 2px 0; font-size: 13px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 20px;
+      font-size: 13px;
+    }
+    th, td {
+      border-bottom: 1px solid var(--border);
+      padding: 10px 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #f1f5f9;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .totals-wrap {
+      display: flex;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+      align-items: flex-start;
+    }
+    .notes-box { flex: 1; min-width: 240px; font-size: 12.5px; color: var(--muted); }
+    .totals { width: 310px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .totals-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .totals-row:last-child { border-bottom: none; }
+    .totals-row.grand { background: var(--ink); color: #fff; font-weight: 700; font-size: 15px; }
+    .totals-row.due { background: #fff7ed; color: #9a3412; font-weight: 700; }
+    .totals-row.paid { background: #f0fdf4; color: #166534; font-weight: 600; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .badge-partial { background: #ffedd5; color: #9a3412; }
+    .badge-paid { background: #dcfce7; color: #166534; }
+    .badge-unpaid { background: #fee2e2; color: #991b1b; }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .toolbar { display: none; }
+      .sheet { box-shadow: none; padding: 12px; }
+    }
+    @media (max-width: 640px) {
+      .grid-2 { grid-template-columns: 1fr; }
+      .doc-meta { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button class="btn btn-secondary" onclick="window.close()">Close</button>
+    <button class="btn btn-primary" onclick="window.print()">Print / Save as PDF</button>
+  </div>
+  <div class="sheet">
+    <div class="header">
+      <div class="brand">
+        <h1>{{ settings.business_name }}</h1>
+        <p>{{ settings.business_address }}</p>
+        <p>Phone: {{ settings.business_phone }}{% if settings.gstin %} | GSTIN: <span class="mono">{{ settings.gstin }}</span>{% endif %}</p>
+      </div>
+      <div class="doc-meta">
+        <div class="doc-type">{{ 'INVOICE / BILL' if doc_type == 'invoice' else 'QUOTATION' }}</div>
+        <p><strong>Doc #:</strong> <span class="mono">{{ order.invoice_number or order.order_number }}</span></p>
+        <p><strong>Order #:</strong> <span class="mono">{{ order.order_number }}</span></p>
+        <p><strong>Date:</strong> {{ (order.placed_at or order.quote_sent_at or order.created_at)[:10] }}</p>
+        {% if order.due_date %}
+        <p><strong>Payment Due:</strong> {{ order.due_date }}</p>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="box">
+        <h3>Bill / Quote To</h3>
+        <p><strong>{{ order.customer_name }}</strong></p>
+        <p>Customer ID: <strong class="mono">{{ order.customer_id }}</strong></p>
+        <p>Phone: {{ order.customer_phone }}</p>
+        {% if order.customer_address %}
+        <p>Address: {{ order.customer_address }}</p>
+        {% endif %}
+      </div>
+      <div class="box">
+        <h3>Order Summary</h3>
+        <p>Status: <strong>{{ order.status_label }}</strong></p>
+        <p>Delivery: {{ order.delivery_preference }}</p>
+        <p>Total Area: <span class="mono">{{ '%.2f'|format(order.total_sqft) }} sq.ft ({{ '%.2f'|format(order.total_sqm) }} sq.m)</span></p>
+        {% if order.is_billed %}
+        <p>Payment Status:
+          {% if order.payment_status == 'PAID' %}
+            <span class="badge badge-paid">PAID</span>
+          {% elif order.payment_status == 'PARTIALLY_PAID' %}
+            <span class="badge badge-partial">PARTIALLY PAID</span>
+          {% else %}
+            <span class="badge badge-unpaid">UNPAID</span>
+          {% endif %}
+        </p>
+        {% endif %}
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Glass Specification</th>
+          <th>Dimensions</th>
+          <th class="num">Qty</th>
+          <th class="num">Total Area</th>
+          <th class="num">Rate</th>
+          <th class="num">Processing</th>
+          <th class="num">Line Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in order['items'] %}
+        <tr>
+          <td class="mono">{{ loop.index }}</td>
+          <td>
+            <strong>{{ item.glass_type }} ({{ item.thickness }})</strong>
+            {% if item.location_tag %}<span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;background:#e0f2fe;color:#0369a1;font-size:11px;font-weight:700">{{ item.location_tag }}</span>{% endif %}<br />
+            <small>Edge: {{ item.edge_work }} | Cutouts/Holes: {{ item.cutouts_holes }}{% if item.estimated_weight_kg %} | ~{{ item.estimated_weight_kg }} kg{% endif %}</small>
+            {% if item.item_notes %}<br /><small>{{ item.item_notes }}</small>{% endif %}
+          </td>
+          <td class="mono">{{ item.width }} × {{ item.height }} {{ item.unit }}</td>
+          <td class="num">{{ item.quantity }}</td>
+          <td class="num">{{ '%.2f'|format(item.total_sqft) }} sq.ft</td>
+          <td class="num">{{ settings.currency }}{{ '%.2f'|format(item.rate_per_unit) }}/{{ item.pricing_unit }}</td>
+          <td class="num">{{ settings.currency }}{{ '%.2f'|format(item.processing_charge) }}</td>
+          <td class="num"><strong>{{ settings.currency }}{{ '%.2f'|format(item.line_total) }}</strong></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div class="totals-wrap">
+      <div class="notes-box">
+        {% if order.estimated_turnaround %}
+        <p><strong>Estimated Turnaround:</strong> {{ order.estimated_turnaround }}</p>
+        {% endif %}
+        {% if order.owner_notes %}
+        <p><strong>Workshop Notes:</strong> {{ order.owner_notes }}</p>
+        {% endif %}
+        {% if order.customer_notes %}
+        <p><strong>Customer Notes:</strong> {{ order.customer_notes }}</p>
+        {% endif %}
+        {% if order.payments %}
+        <p><strong>Recorded Payments:</strong></p>
+        <ul>
+          {% for p in order.payments %}
+          <li>{{ p.payment_date }} — {{ settings.currency }}{{ '%.2f'|format(p.amount) }} ({{ p.method }}){% if p.reference_note %} — {{ p.reference_note }}{% endif %}</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+      <div class="totals">
+        <div class="totals-row"><span>Subtotal</span><span class="mono">{{ settings.currency }}{{ '%.2f'|format(order.subtotal) }}</span></div>
+        <div class="totals-row"><span>Delivery / Extra</span><span class="mono">{{ settings.currency }}{{ '%.2f'|format(order.delivery_charge) }}</span></div>
+        {% if order.discount_amount > 0 %}
+        <div class="totals-row"><span>Discount</span><span class="mono">-{{ settings.currency }}{{ '%.2f'|format(order.discount_amount) }}</span></div>
+        {% endif %}
+        {% if order.gst_mode == 'NONE' or order.tax_rate <= 0 %}
+        <div class="totals-row"><span>GST</span><span class="mono">Nil (No GST)</span></div>
+        {% elif order.gst_mode == 'IGST' %}
+        <div class="totals-row"><span>IGST ({{ order.tax_rate }}%)</span><span class="mono">{{ settings.currency }}{{ '%.2f'|format(order.igst_amount) }}</span></div>
+        {% else %}
+        <div class="totals-row"><span>CGST ({{ '%.1f'|format(order.tax_rate / 2) }}%)</span><span class="mono">{{ settings.currency }}{{ '%.2f'|format(order.cgst_amount) }}</span></div>
+        <div class="totals-row"><span>SGST ({{ '%.1f'|format(order.tax_rate / 2) }}%)</span><span class="mono">{{ settings.currency }}{{ '%.2f'|format(order.sgst_amount) }}</span></div>
+        {% endif %}
+        <div class="totals-row grand"><span>Grand Total</span><span class="mono">{{ settings.currency }}{{ '%.2f'|format(order.grand_total) }}</span></div>
+        {% if order.is_billed %}
+        <div class="totals-row paid"><span>Amount Paid</span><span class="mono">{{ settings.currency }}{{ '%.2f'|format(order.amount_paid) }}</span></div>
+        <div class="totals-row due"><span>Balance Due</span><span class="mono">{{ settings.currency }}{{ '%.2f'|format(order.balance_due) }}</span></div>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if order.upi_uri %}
+    <div style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:8px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;background:#f8fafc;">
+      <div id="print-upi-qr" style="background:#fff;padding:6px;border:1px solid var(--border);border-radius:6px;"></div>
+      <div>
+        <div style="font-weight:700;font-size:14px;color:var(--ink);">Scan &amp; Pay via UPI</div>
+        <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">UPI ID: <strong class="mono">{{ settings.upi_id }}</strong></div>
+        <div style="font-size:12.5px;color:var(--muted);">Payable Balance: <strong class="mono">{{ settings.currency }}{{ '%.2f'|format(order.balance_due) }}</strong></div>
+      </div>
+    </div>
+    <script type="module">
+      import { renderQrSvg } from "/static/shared/qr.js";
+      const el = document.getElementById("print-upi-qr");
+      if (el) el.innerHTML = renderQrSvg({{ order.upi_uri | tojson }}, 120);
+    </script>
+    {% endif %}
+  </div>
+</body>
+</html>

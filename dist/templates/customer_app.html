@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Glass Customer" />
+  <meta name="format-detection" content="telephone=no" />
+  <title>{{ settings.business_name }} — Customer App</title>
+  <link rel="manifest" href="/customer-app/manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/customer-app/icons/icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="/static/customer-app/icons/icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/customer-app/icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/static/shared/theme.css" />
+</head>
+<body>
+  <div id="app" class="shell">
+    <div class="gate-shell"><p style="color:var(--muted);font-weight:600">Loading Customer App...</p></div>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script type="module" src="/static/customer-app/app.js"></script>
+</body>
+</html>
