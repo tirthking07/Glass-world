@@ -30,11 +30,14 @@ from backend.workflow import (
     apply_quotation_pricing,
     approve_quotation,
     build_reminder_message,
+    compute_ledgers_and_kpis_sql,
     create_notification,
     generate_order_number,
     get_settings_dict,
     is_valid_customer_id,
+    load_orders_with_relations,
     normalize_customer_id,
+    serialize_customer_summary,
     serialize_customer_with_ledger,
     serialize_order,
     serialize_payment,
@@ -159,6 +162,12 @@ def uploaded_file(filename: str):
     return send_from_directory(current_app.config["UPLOAD_FOLDER"], filename)
 
 
+@api_bp.route("/health")
+def lightweight_health():
+    """Zero-DB liveness check for uptime monitors and low-RAM hosts."""
+    return jsonify({"status": "ok"}), 200
+
+
 @api_bp.route("/api/health")
 def health():
     return jsonify({"status": "ok", "settings": get_settings_dict()})
@@ -264,17 +273,47 @@ def get_customer_profile(customer_id: str):
         return jsonify({"error": f"Customer '{cid}' not found."}), 404
 
     settings = get_settings_dict()
-    profile = serialize_customer_with_ledger(customer, settings=settings)
+    include_history = request.args.get("include_history") == "1"
+    profile = serialize_customer_with_ledger(
+        customer,
+        settings=settings,
+        active_recent_only=not include_history,
+        recent_limit=10,
+    )
     notifs = (
         Notification.query.filter_by(target_role="CUSTOMER", customer_pk=customer.id)
         .order_by(Notification.created_at.desc())
-        .limit(30)
+        .limit(15)
         .all()
     )
     profile["notifications"] = [_serialize_notification(n) for n in notifs]
     profile["unread_notifications"] = sum(1 for n in notifs if not n.is_read)
     profile["settings"] = settings
     return jsonify(profile)
+
+
+@api_bp.route("/api/customers/<customer_id>/orders")
+def get_customer_orders_page(customer_id: str):
+    """Lazy-load full/paginated order history for a customer."""
+    cid = normalize_customer_id(customer_id)
+    customer = Customer.query.filter_by(customer_id=cid).first()
+    if not customer:
+        return jsonify({"error": f"Customer '{cid}' not found."}), 404
+
+    offset = max(0, request.args.get("offset", default=0, type=int) or 0)
+    limit = min(50, max(1, request.args.get("limit", default=20, type=int) or 20))
+    settings = get_settings_dict()
+
+    q = load_orders_with_relations(
+        Order.query.filter_by(customer_pk=customer.id).order_by(Order.created_at.desc(), Order.id.desc())
+    )
+    total = Order.query.filter_by(customer_pk=customer.id).count()
+    rows = q.offset(offset).limit(limit).all()
+    return jsonify({
+        "orders": [serialize_order(o, settings=settings) for o in rows],
+        "total_count": total,
+        "has_more": (offset + len(rows)) < total,
+    })
 
 
 # -------------------- Uploads & Customer Orders --------------------
@@ -508,80 +547,122 @@ def update_settings():
 @owner_required
 def owner_dashboard():
     settings = get_settings_dict()
-    status_filter = (request.args.get("status") or "").strip().upper()
-    search_q = (request.args.get("q") or "").strip().lower()
+    limit = min(100, max(1, request.args.get("limit", default=25, type=int) or 25))
+    include_all = request.args.get("include_all") == "1"
 
+    agg = compute_ledgers_and_kpis_sql()
     customers = Customer.query.order_by(Customer.created_at.desc()).all()
-    customer_ledgers = [serialize_customer_with_ledger(c, settings=settings) for c in customers]
-
-    all_orders_raw = Order.query.order_by(Order.updated_at.desc(), Order.id.desc()).all()
-    all_orders = [serialize_order(o, settings=settings) for o in all_orders_raw]
-
-    business_billed = round(sum(c["ledger"]["total_billed"] for c in customer_ledgers), 2)
-    business_paid = round(sum(c["ledger"]["total_paid"] for c in customer_ledgers), 2)
-    business_outstanding = round(sum(c["ledger"]["remaining_balance"] for c in customer_ledgers), 2)
+    customer_summaries = [
+        serialize_customer_summary(
+            c,
+            ledger=agg["ledgers_by_customer"].get(c.id),
+            orders_count=agg["orders_count_by_customer"].get(c.id, 0),
+            first_due_order_id=(agg["pending_due_ids_by_customer"].get(c.id) or [None])[0],
+        )
+        for c in customers
+    ]
 
     kpis = {
-        "total_customers": len(customer_ledgers),
-        "pending_quotes": sum(1 for o in all_orders if o["status"] in {"QUOTE_REQUESTED", "QUOTATION_SENT", "CHANGES_REQUESTED"}),
-        "quote_requests_waiting": sum(1 for o in all_orders if o["status"] in {"QUOTE_REQUESTED", "CHANGES_REQUESTED"}),
-        "active_orders": sum(1 for o in all_orders if o["status"] in {"ORDER_PLACED", "IN_PREPARATION"}),
-        "in_preparation": sum(1 for o in all_orders if o["status"] == "IN_PREPARATION"),
-        "completed_orders": sum(1 for o in all_orders if o["status"] == "COMPLETED_READY"),
-        "partially_paid_orders": sum(1 for o in all_orders if o["payment_status"] == "PARTIALLY_PAID"),
-        "overdue_orders": sum(1 for o in all_orders if o["due_status"] == "OVERDUE"),
-        "due_soon_orders": sum(1 for o in all_orders if o["due_status"] == "DUE_SOON"),
-        "business_billed": business_billed,
-        "business_paid": business_paid,
-        "business_outstanding": business_outstanding,
+        "total_customers": len(customer_summaries),
+        **agg["kpis"],
     }
 
-    filtered_orders = all_orders
-    if status_filter and status_filter != "ALL":
-        if status_filter == "PENDING_QUOTES":
-            filtered_orders = [o for o in filtered_orders if o["status"] in {"QUOTE_REQUESTED", "QUOTATION_SENT", "CHANGES_REQUESTED"}]
-        elif status_filter == "ACTIVE_ORDERS":
-            filtered_orders = [o for o in filtered_orders if o["status"] in {"ORDER_PLACED", "IN_PREPARATION"}]
-        elif status_filter == "COMPLETED":
-            filtered_orders = [o for o in filtered_orders if o["status"] == "COMPLETED_READY"]
-        elif status_filter == "PARTIALLY_PAID":
-            filtered_orders = [o for o in filtered_orders if o["payment_status"] == "PARTIALLY_PAID"]
-        elif status_filter == "OVERDUE":
-            filtered_orders = [o for o in filtered_orders if o["due_status"] == "OVERDUE"]
-        else:
-            filtered_orders = [o for o in filtered_orders if o["status"] == status_filter]
-
-    if search_q:
-        filtered_orders = [
-            o
-            for o in filtered_orders
-            if search_q in o["order_number"].lower()
-            or search_q in (o["invoice_number"] or "").lower()
-            or search_q in o["customer_id"].lower()
-            or search_q in o["customer_name"].lower()
-            or search_q in o["customer_phone"].lower()
+    total_orders_count = Order.query.count()
+    base_q = load_orders_with_relations(
+        Order.query.order_by(Order.updated_at.desc(), Order.id.desc())
+    )
+    if include_all:
+        orders_orm = base_q.all()
+    else:
+        active_statuses = {"QUOTE_REQUESTED", "QUOTATION_SENT", "CHANGES_REQUESTED", "ORDER_PLACED", "IN_PREPARATION"}
+        recent_rows = base_q.limit(limit).all()
+        recent_ids = {o.id for o in recent_rows}
+        extra_due_ids = [
+            oid
+            for ids in agg["pending_due_ids_by_customer"].values()
+            for oid in ids
+            if oid not in recent_ids
         ]
+        extra_due = (
+            load_orders_with_relations(Order.query.filter(Order.id.in_(extra_due_ids))).all()
+            if extra_due_ids
+            else []
+        )
+        extra_active = (
+            load_orders_with_relations(
+                Order.query.filter(Order.status.in_(active_statuses), ~Order.id.in_(recent_ids | set(extra_due_ids)))
+            ).all()
+        )
+        orders_orm = extra_active + extra_due + recent_rows
+        orders_orm.sort(key=lambda o: (o.updated_at, o.id), reverse=True)
 
-    payments = [
-        serialize_payment(p)
-        for p in Payment.query.order_by(Payment.payment_date.desc(), Payment.id.desc()).limit(100).all()
-    ]
+    orders_serialized = [serialize_order(o, settings=settings) for o in orders_orm]
+
     notifs = (
         Notification.query.filter_by(target_role="OWNER")
         .order_by(Notification.created_at.desc())
-        .limit(40)
+        .limit(20)
         .all()
     )
 
     return jsonify({
         "settings": settings,
         "kpis": kpis,
-        "orders": filtered_orders,
-        "all_orders": all_orders,
-        "customers": customer_ledgers,
-        "payments": payments,
+        "orders": orders_serialized,
+        "all_orders": orders_serialized,
+        "total_orders_count": total_orders_count,
+        "has_more_orders": len(orders_serialized) < total_orders_count,
+        "customers": customer_summaries,
         "notifications": [_serialize_notification(n) for n in notifs],
         "unread_notifications": sum(1 for n in notifs if not n.is_read),
+    })
+
+
+@api_bp.route("/api/owner/orders")
+@owner_required
+def owner_orders_page():
+    """Lazy-load paginated and server-filtered order history for the Owner App."""
+    settings = get_settings_dict()
+    status_filter = (request.args.get("status") or "ALL").strip().upper()
+    search_q = (request.args.get("q") or "").strip().lower()
+    offset = max(0, request.args.get("offset", default=0, type=int) or 0)
+    limit = min(50, max(1, request.args.get("limit", default=25, type=int) or 25))
+
+    q = load_orders_with_relations(Order.query.order_by(Order.updated_at.desc(), Order.id.desc()))
+    if status_filter == "QUOTES":
+        q = q.filter(Order.status.in_(["QUOTE_REQUESTED", "QUOTATION_SENT", "CHANGES_REQUESTED"]))
+    elif status_filter == "ACTIVE":
+        q = q.filter(Order.status.in_(["ORDER_PLACED", "IN_PREPARATION"]))
+    elif status_filter == "READY":
+        q = q.filter(Order.status == "COMPLETED_READY")
+    elif status_filter not in {"ALL", "", "DUE"}:
+        q = q.filter(Order.status == status_filter)
+
+    if search_q:
+        like = f"%{search_q}%"
+        q = q.join(Order.customer).filter(
+            db.or_(
+                Order.order_number.ilike(like),
+                Order.invoice_number.ilike(like),
+                Customer.customer_id.ilike(like),
+                Customer.name.ilike(like),
+                Customer.phone.ilike(like),
+            )
+        )
+
+    if status_filter == "DUE":
+        all_billed = q.filter(Order.status.in_(["ORDER_PLACED", "IN_PREPARATION", "COMPLETED_READY"])).all()
+        due_list = [serialize_order(o, settings=settings) for o in all_billed]
+        due_list = [o for o in due_list if o["balance_due"] > 0]
+        sliced = due_list[offset : offset + limit]
+        return jsonify({"orders": sliced, "total_count": len(due_list), "has_more": (offset + len(sliced)) < len(due_list)})
+
+    total = q.count()
+    rows = q.offset(offset).limit(limit).all()
+    return jsonify({
+        "orders": [serialize_order(o, settings=settings) for o in rows],
+        "total_count": total,
+        "has_more": (offset + len(rows)) < total,
     })
 
 

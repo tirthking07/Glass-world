@@ -9,14 +9,14 @@ import {
   paymentPillHtml,
   statusPillClass,
 } from "/static/shared/calc.js";
-import {
-  createEstimatorState,
-  renderEstimatorModalHtml,
-  renderEstimatorResultsInner,
-  renderIosInstallModalHtml,
-} from "/static/shared/estimator.js";
 import { canShowInstallButton, initPwa, promptInstall } from "/static/shared/pwa.js";
 import { copyText, formatOrderSummaryText, openPrintView, openWhatsApp } from "/static/shared/share.js";
+
+let _estMod = null;
+async function loadEstMod() {
+  if (!_estMod) _estMod = await import("/static/shared/estimator.js");
+  return _estMod;
+}
 
 const DEFAULT_RATE_PRESETS = [
   { label: "5mm Clear Float", rate: 68 },
@@ -51,7 +51,7 @@ const state = {
   modalOrderId: null,
   modalMode: "manage", // quote | manage | pay | estimator | ios-install
   quoteDraft: null,
-  estimator: createEstimatorState(0),
+  estimator: { width: 36, height: 72, unit: "in", thickness: "10mm", quantity: 1, rounding: 0 },
 };
 
 const appEl = document.getElementById("app");
@@ -383,6 +383,11 @@ function renderOrdersTab() {
             .join("")
         : `<div class="empty-box">No orders match this filter — try clearing your search or switching tabs.</div>`
     }
+    ${
+      state.dashboard.has_more_orders
+        ? `<button type="button" class="btn btn-outline btn-block" data-action="load-more-orders">Load All Past Orders (${state.dashboard.total_orders_count - all.length} older)</button>`
+        : ""
+    }
   `;
 }
 
@@ -408,8 +413,8 @@ function renderLedgerTab() {
         ? filtered
             .map((c) => {
               const l = c.ledger;
-              const pendingOrders = c.pending_payment_orders || [];
-              const firstDueOrder = pendingOrders[0];
+              const orderCount = c.orders_count ?? (c.orders ? c.orders.length : 0);
+              const dueOrderId = c.first_due_order_id ?? c.pending_payment_orders?.[0]?.id ?? null;
               return `
                 <div class="card card-tight">
                   <div class="row-between">
@@ -427,10 +432,10 @@ function renderLedgerTab() {
                   </div>
 
                   <div style="margin-top:10px;display:flex;gap:8px">
-                    <button type="button" class="btn btn-outline btn-sm" style="flex:1" data-action="ledger-orders" data-cid="${escapeHtml(c.customer_id)}">View Orders (${c.orders.length})</button>
+                    <button type="button" class="btn btn-outline btn-sm" style="flex:1" data-action="ledger-orders" data-cid="${escapeHtml(c.customer_id)}">View Orders (${orderCount})</button>
                     ${
-                      firstDueOrder
-                        ? `<button type="button" class="btn btn-soft-rose btn-sm" data-action="remind-wa" data-id="${firstDueOrder.id}">WhatsApp Remind</button>`
+                      dueOrderId
+                        ? `<button type="button" class="btn btn-soft-rose btn-sm" data-action="remind-wa" data-id="${dueOrderId}">WhatsApp Remind</button>`
                         : ""
                     }
                   </div>
@@ -617,13 +622,15 @@ function computeQuotePreview(order) {
   return calcGstBreakdown(sub, d.delivery_charge, d.discount_amount, d.gst_mode, d.tax_rate);
 }
 
-function renderModal() {
+async function renderModal() {
   if (state.modalMode === "estimator") {
-    modalEl.innerHTML = renderEstimatorModalHtml(state.estimator, false);
+    const estMod = await loadEstMod();
+    modalEl.innerHTML = estMod.renderEstimatorModalHtml(state.estimator, false);
     return;
   }
   if (state.modalMode === "ios-install") {
-    modalEl.innerHTML = renderIosInstallModalHtml(state.settings.business_name || "Glass Owner");
+    const estMod = await loadEstMod();
+    modalEl.innerHTML = estMod.renderIosInstallModalHtml(state.settings.business_name || "Glass Owner");
     return;
   }
   if (!state.modalOrderId) {
@@ -872,16 +879,17 @@ appEl.addEventListener("input", (e) => {
   }
 });
 
-modalEl.addEventListener("input", (e) => {
+modalEl.addEventListener("input", async (e) => {
   const t = e.target;
   if (t.classList.contains("js-est-input")) {
     state.estimator[t.dataset.key] = t.value;
     const box = document.getElementById("est-results-box");
     if (box) {
+      const estMod = await loadEstMod();
       const area = calcItemArea(state.estimator.width, state.estimator.height, state.estimator.unit, state.estimator.quantity, state.estimator.rounding);
       const kg = Number((area.actualTotalSqm * (parseInt(state.estimator.thickness, 10) || 0) * 2.5).toFixed(2));
       const pieceKg = Number((kg / Math.max(1, parseInt(state.estimator.quantity, 10) || 1)).toFixed(2));
-      box.innerHTML = renderEstimatorResultsInner(area, kg, pieceKg, state.estimator.rounding);
+      box.innerHTML = estMod.renderEstimatorResultsInner(area, kg, pieceKg, state.estimator.rounding);
     }
     return;
   }
@@ -1109,7 +1117,22 @@ async function handleAction(el) {
   } else if (action === "copy-order") {
     const ord = findOrderById(el.dataset.id);
     if (ord) await copyText(formatOrderSummaryText(ord, state.settings, ord.is_billed ? "invoice" : "quote"), toast);
+  } else if (action === "load-more-orders") {
+    try {
+      const full = await apiRequest("/api/owner/dashboard?include_all=1");
+      state.dashboard = full;
+      render();
+    } catch (err) {
+      toast(err.message, "error");
+    }
   } else if (action === "ledger-orders") {
+    if (state.dashboard?.has_more_orders) {
+      try {
+        state.dashboard = await apiRequest("/api/owner/dashboard?include_all=1");
+      } catch {
+        // fallback to already loaded orders
+      }
+    }
     state.orderSearch = el.dataset.cid;
     state.orderFilter = "ALL";
     state.tab = "orders";

@@ -9,15 +9,19 @@ import {
   paymentPillHtml,
   statusPillClass,
 } from "/static/shared/calc.js";
-import {
-  createEstimatorState,
-  renderEstimatorModalHtml,
-  renderEstimatorResultsInner,
-  renderIosInstallModalHtml,
-} from "/static/shared/estimator.js";
 import { canShowInstallButton, initPwa, promptInstall } from "/static/shared/pwa.js";
-import { renderQrSvg } from "/static/shared/qr.js";
 import { copyText, formatOrderSummaryText, openPrintView, openWhatsApp } from "/static/shared/share.js";
+
+let _qrMod = null;
+let _estMod = null;
+async function loadQrMod() {
+  if (!_qrMod) _qrMod = await import("/static/shared/qr.js");
+  return _qrMod;
+}
+async function loadEstMod() {
+  if (!_estMod) _estMod = await import("/static/shared/estimator.js");
+  return _estMod;
+}
 
 const STORAGE_KEY = "glassflow_customer_id";
 const GLASS_TYPES = [
@@ -81,7 +85,8 @@ const state = {
   submitting: false,
   modalType: null, // "order" | "estimator" | "ios-install"
   modalOrderId: null,
-  estimator: createEstimatorState(0),
+  qrSvgs: {}, // lazy-generated UPI QR SVGs keyed by order.id
+  estimator: { width: 36, height: 72, unit: "in", thickness: "10mm", quantity: 1, rounding: 0 },
 };
 
 const appEl = document.getElementById("app");
@@ -603,6 +608,11 @@ function renderTrackTab() {
       </div>
     `
     }
+    ${
+      state.profile.has_more_history
+        ? `<button type="button" class="btn btn-outline btn-block" data-action="load-more-history">Load Past Order History (${state.profile.total_orders_count - orders.length} older)</button>`
+        : ""
+    }
   `;
 }
 
@@ -682,7 +692,7 @@ function renderBillsTab() {
 }
 
 function renderBillCard(order, cur) {
-  const qrSvg = order.upi_uri ? renderQrSvg(order.upi_uri, 160) : "";
+  const qrSvg = state.qrSvgs[order.id] || "";
   const locations = [...new Set((order.items || []).map((i) => i.location_tag).filter(Boolean))];
   return `
     <div class="card">
@@ -703,15 +713,25 @@ function renderBillCard(order, cur) {
       </div>
 
       ${
-        order.balance_due > 0 && qrSvg
-          ? `
-        <div class="upi-box" style="margin-bottom:12px">
-          <div class="tabular" style="font-weight:800;font-size:13.5px;color:var(--teal)">Scan &amp; Pay ${fmtMoney(order.balance_due, cur)} via UPI</div>
-          <div class="upi-qr-frame">${qrSvg}</div>
-          <div style="font-size:12px;color:var(--muted)">UPI ID: <strong class="mono">${escapeHtml(state.settings.upi_id)}</strong></div>
-          <a href="${escapeHtml(order.upi_uri)}" class="btn btn-soft-teal btn-sm">Open UPI App</a>
-        </div>
-      `
+        order.balance_due > 0 && order.upi_uri
+          ? qrSvg
+            ? `
+            <div class="upi-box" style="margin-bottom:12px">
+              <div class="tabular" style="font-weight:800;font-size:13.5px;color:var(--teal)">Scan &amp; Pay ${fmtMoney(order.balance_due, cur)} via UPI</div>
+              <div class="upi-qr-frame">${qrSvg}</div>
+              <div style="font-size:12px;color:var(--muted)">UPI ID: <strong class="mono">${escapeHtml(state.settings.upi_id)}</strong></div>
+              <div style="display:flex;gap:8px">
+                <a href="${escapeHtml(order.upi_uri)}" class="btn btn-soft-teal btn-sm">Open UPI App</a>
+                <button type="button" class="btn btn-outline btn-sm" data-action="hide-qr" data-id="${order.id}">Hide QR</button>
+              </div>
+            </div>
+          `
+            : `
+            <div style="margin-bottom:12px;display:flex;gap:8px">
+              <button type="button" class="btn btn-soft-teal btn-sm" style="flex:1" data-action="show-qr" data-id="${order.id}">Show UPI QR to Pay ${fmtMoney(order.balance_due, cur)}</button>
+              <a href="${escapeHtml(order.upi_uri)}" class="btn btn-outline btn-sm">UPI App</a>
+            </div>
+          `
           : ""
       }
 
@@ -724,17 +744,19 @@ function renderBillCard(order, cur) {
   `;
 }
 
-function renderModal() {
+async function renderModal() {
   if (!state.modalType) {
     modalEl.innerHTML = "";
     return;
   }
   if (state.modalType === "estimator") {
-    modalEl.innerHTML = renderEstimatorModalHtml(state.estimator, true);
+    const estMod = await loadEstMod();
+    modalEl.innerHTML = estMod.renderEstimatorModalHtml(state.estimator, true);
     return;
   }
   if (state.modalType === "ios-install") {
-    modalEl.innerHTML = renderIosInstallModalHtml(state.settings.business_name || "Glass Customer");
+    const estMod = await loadEstMod();
+    modalEl.innerHTML = estMod.renderIosInstallModalHtml(state.settings.business_name || "Glass Customer");
     return;
   }
   if (state.modalType === "order") {
@@ -844,17 +866,18 @@ appEl.addEventListener("input", (e) => {
   }
 });
 
-modalEl.addEventListener("input", (e) => {
+modalEl.addEventListener("input", async (e) => {
   const t = e.target;
   if (!t.classList.contains("js-est-input")) return;
   const key = t.dataset.key;
   state.estimator[key] = t.value;
   const box = document.getElementById("est-results-box");
   if (box) {
+    const estMod = await loadEstMod();
     const area = calcItemArea(state.estimator.width, state.estimator.height, state.estimator.unit, state.estimator.quantity, state.estimator.rounding);
     const kg = calcGlassWeightKg(area.actualTotalSqm, state.estimator.thickness);
     const pieceKg = Number((kg / Math.max(1, parseInt(state.estimator.quantity, 10) || 1)).toFixed(2));
-    box.innerHTML = renderEstimatorResultsInner(area, kg, pieceKg, state.estimator.rounding);
+    box.innerHTML = estMod.renderEstimatorResultsInner(area, kg, pieceKg, state.estimator.rounding);
   }
 });
 
@@ -996,6 +1019,24 @@ async function handleAction(el) {
 
   if (action === "copy-cid") {
     await copyText(state.customerId, toast);
+  } else if (action === "show-qr") {
+    const ord = (state.profile?.orders || []).find((o) => String(o.id) === String(el.dataset.id));
+    if (ord && ord.upi_uri) {
+      const { renderQrSvg } = await loadQrMod();
+      state.qrSvgs[ord.id] = renderQrSvg(ord.upi_uri, 160);
+      render();
+    }
+  } else if (action === "hide-qr") {
+    delete state.qrSvgs[el.dataset.id];
+    render();
+  } else if (action === "load-more-history") {
+    try {
+      const full = await apiRequest(`/api/customers/${encodeURIComponent(state.customerId)}/profile?include_history=1`);
+      state.profile = full;
+      render();
+    } catch (err) {
+      toast(err.message, "error");
+    }
   } else if (action === "install-app") {
     await promptInstall(() => {
       state.modalType = "ios-install";

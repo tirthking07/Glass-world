@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import bcrypt
 from sqlalchemy import func
+from sqlalchemy.orm import selectinload
 
 from backend.calculations import (
     BILLABLE_STATUSES,
@@ -319,11 +320,163 @@ def serialize_order(order: Order, settings: dict[str, Any] | None = None, today:
     return data
 
 
-def serialize_customer_with_ledger(customer: Customer, settings: dict[str, Any] | None = None, today: date | None = None) -> dict[str, Any]:
+def compute_ledgers_and_kpis_sql(
+    customer_pk: int | None = None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Compute exact per-customer ledgers and business KPIs via 2 lightweight scalar SQL queries."""
+    pay_q = db.session.query(Payment.order_id, func.coalesce(func.sum(Payment.amount), 0.0))
+    ord_q = db.session.query(Order.id, Order.customer_pk, Order.status, Order.grand_total, Order.due_date)
+    if customer_pk is not None:
+        pay_q = pay_q.filter(Payment.customer_pk == customer_pk)
+        ord_q = ord_q.filter(Order.customer_pk == customer_pk)
+
+    paid_by_order = {oid: float(total or 0.0) for oid, total in pay_q.group_by(Payment.order_id).all()}
+    order_rows = ord_q.all()
+
+    by_customer: dict[int, list[dict[str, Any]]] = {}
+    pending_due_order_ids_by_cust: dict[int, list[int]] = {}
+    biz = {
+        "pending_quotes": 0,
+        "quote_requests_waiting": 0,
+        "active_orders": 0,
+        "in_preparation": 0,
+        "completed_orders": 0,
+        "partially_paid_orders": 0,
+        "overdue_orders": 0,
+        "due_soon_orders": 0,
+        "business_billed": 0.0,
+        "business_paid": 0.0,
+        "business_outstanding": 0.0,
+    }
+
+    for oid, cpk, status, grand_total, due_date in order_rows:
+        paid_amt = paid_by_order.get(oid, 0.0)
+        ps = calculate_payment_summary(
+            status=status,
+            grand_total=grand_total,
+            payments=[paid_amt] if paid_amt > 0 else [],
+            due_date=due_date,
+            today=today,
+            due_soon_days=Config.DUE_SOON_DAYS,
+        )
+        summary_entry = {
+            "id": oid,
+            "status": status,
+            "grand_total": round(float(grand_total or 0.0), 2),
+            **ps,
+        }
+        by_customer.setdefault(cpk, []).append(summary_entry)
+        if ps["is_billed"] and ps["balance_due"] > 0:
+            pending_due_order_ids_by_cust.setdefault(cpk, []).append(oid)
+
+        if status in {"QUOTE_REQUESTED", "QUOTATION_SENT", "CHANGES_REQUESTED"}:
+            biz["pending_quotes"] += 1
+        if status in {"QUOTE_REQUESTED", "CHANGES_REQUESTED"}:
+            biz["quote_requests_waiting"] += 1
+        if status in {"ORDER_PLACED", "IN_PREPARATION"}:
+            biz["active_orders"] += 1
+        if status == "IN_PREPARATION":
+            biz["in_preparation"] += 1
+        if status == "COMPLETED_READY":
+            biz["completed_orders"] += 1
+        if ps["is_billed"]:
+            biz["business_billed"] += ps["billed_amount"]
+            biz["business_paid"] += ps["amount_paid"]
+            if ps["payment_status"] == "PARTIALLY_PAID":
+                biz["partially_paid_orders"] += 1
+            if ps["due_status"] == "OVERDUE":
+                biz["overdue_orders"] += 1
+            elif ps["due_status"] == "DUE_SOON":
+                biz["due_soon_orders"] += 1
+
+    ledgers_by_cust = {
+        cpk: calculate_customer_ledger(entries) for cpk, entries in by_customer.items()
+    }
+    biz["business_billed"] = round(biz["business_billed"], 2)
+    biz["business_paid"] = round(biz["business_paid"], 2)
+    biz["business_outstanding"] = round(max(0.0, biz["business_billed"] - biz["business_paid"]), 2)
+
+    return {
+        "ledgers_by_customer": ledgers_by_cust,
+        "orders_count_by_customer": {cpk: len(entries) for cpk, entries in by_customer.items()},
+        "pending_due_ids_by_customer": pending_due_order_ids_by_cust,
+        "kpis": biz,
+    }
+
+
+def serialize_customer_summary(
+    customer: Customer,
+    ledger: dict[str, Any] | None = None,
+    orders_count: int = 0,
+    first_due_order_id: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "id": customer.id,
+        "customer_id": customer.customer_id,
+        "name": customer.name,
+        "phone": customer.phone,
+        "address": customer.address,
+        "created_at": customer.created_at.isoformat(),
+        "orders_count": orders_count,
+        "first_due_order_id": first_due_order_id,
+        "ledger": ledger or calculate_customer_ledger([]),
+    }
+
+
+def load_orders_with_relations(query):
+    return query.options(
+        selectinload(Order.customer),
+        selectinload(Order.items),
+        selectinload(Order.payments),
+        selectinload(Order.status_events),
+    )
+
+
+def serialize_customer_with_ledger(
+    customer: Customer,
+    settings: dict[str, Any] | None = None,
+    today: date | None = None,
+    active_recent_only: bool = False,
+    recent_limit: int = 10,
+) -> dict[str, Any]:
     cfg = settings or get_settings_dict()
-    serialized_orders = [serialize_order(o, settings=cfg, today=today) for o in customer.orders]
-    ledger = calculate_customer_ledger(serialized_orders)
-    serialized_payments = [serialize_payment(p) for p in customer.payments]
+    agg = compute_ledgers_and_kpis_sql(customer_pk=customer.id, today=today)
+    ledger = agg["ledgers_by_customer"].get(customer.id) or calculate_customer_ledger([])
+    total_orders_count = agg["orders_count_by_customer"].get(customer.id, 0)
+    due_ids = agg["pending_due_ids_by_customer"].get(customer.id, [])
+
+    base_q = load_orders_with_relations(
+        Order.query.filter_by(customer_pk=customer.id).order_by(Order.created_at.desc(), Order.id.desc())
+    )
+    if active_recent_only and total_orders_count > recent_limit:
+        active_statuses = {"QUOTE_REQUESTED", "QUOTATION_SENT", "CHANGES_REQUESTED", "ORDER_PLACED", "IN_PREPARATION"}
+        recent_orders = base_q.limit(recent_limit).all()
+        recent_ids = {o.id for o in recent_orders}
+        extra_needed_ids = [oid for oid in due_ids if oid not in recent_ids]
+        extra_orders = (
+            load_orders_with_relations(
+                Order.query.filter(Order.id.in_(extra_needed_ids)).order_by(Order.created_at.desc(), Order.id.desc())
+            ).all()
+            if extra_needed_ids
+            else []
+        )
+        active_extra = (
+            load_orders_with_relations(
+                Order.query.filter(
+                    Order.customer_pk == customer.id,
+                    Order.status.in_(active_statuses),
+                    ~Order.id.in_(recent_ids | set(extra_needed_ids)),
+                ).order_by(Order.created_at.desc(), Order.id.desc())
+            ).all()
+        )
+        combined = active_extra + extra_orders + recent_orders
+        combined.sort(key=lambda o: (o.created_at, o.id), reverse=True)
+        orders_orm = combined
+    else:
+        orders_orm = base_q.all()
+
+    serialized_orders = [serialize_order(o, settings=cfg, today=today) for o in orders_orm]
     pending_orders = [o for o in serialized_orders if o["is_billed"] and o["balance_due"] > 0]
     return {
         "id": customer.id,
@@ -334,9 +487,10 @@ def serialize_customer_with_ledger(customer: Customer, settings: dict[str, Any] 
         "notes": customer.notes,
         "created_at": customer.created_at.isoformat(),
         "ledger": ledger,
+        "total_orders_count": total_orders_count,
+        "has_more_history": len(serialized_orders) < total_orders_count,
         "orders": serialized_orders,
         "pending_payment_orders": pending_orders,
-        "payments": serialized_payments,
     }
 
 

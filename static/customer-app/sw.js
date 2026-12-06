@@ -1,18 +1,15 @@
-const CACHE_NAME = "glassflow-customer-v2";
+const CACHE_NAME = "glassflow-customer-v3";
 const SHELL_ASSETS = [
   "/customer-app",
   "/customer-app/manifest.json",
   "/static/shared/theme.css",
   "/static/shared/api.js",
   "/static/shared/calc.js",
-  "/static/shared/qr.js",
   "/static/shared/share.js",
   "/static/shared/pwa.js",
   "/static/customer-app/app.js",
   "/static/customer-app/icons/icon-192.png",
-  "/static/customer-app/icons/icon-512.png",
-  "/static/customer-app/icons/apple-touch-icon.png",
-  "/static/customer-app/icons/icon.svg"
+  "/static/customer-app/icons/apple-touch-icon.png"
 ];
 
 self.addEventListener("install", (event) => {

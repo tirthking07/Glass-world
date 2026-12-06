@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import gzip
 import os
 import tempfile
 import unittest
 from datetime import date, timedelta
+
+from sqlalchemy import event
 
 from app import create_app
 from backend.calculations import (
@@ -323,6 +326,53 @@ class EndToEndApiTests(unittest.TestCase):
             with self.client.get(f"/{prefix}/sw.js") as sw:
                 self.assertEqual(sw.status_code, 200)
                 self.assertEqual(sw.headers.get("Service-Worker-Allowed"), f"/{prefix}/")
+                self.assertEqual(sw.headers.get("Cache-Control"), "no-cache")
+
+    def test_health_zero_db_compression_cache_headers_and_lazy_pagination(self):
+        # 1. /health triggers zero SQL queries
+        queries = []
+        with self.app.app_context():
+            def _count_sql(conn, cursor, statement, parameters, context, executemany):
+                queries.append(statement)
+
+            event.listen(db.engine, "before_cursor_execute", _count_sql)
+            try:
+                res = self.client.get("/health")
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.get_json(), {"status": "ok"})
+            finally:
+                event.remove(db.engine, "before_cursor_execute", _count_sql)
+        self.assertEqual(len(queries), 0)
+
+        # 2. Gzip compression & static Cache-Control headers
+        with self.client.get("/static/shared/theme.css", headers={"Accept-Encoding": "gzip"}) as css_res:
+            self.assertEqual(css_res.status_code, 200)
+            self.assertEqual(css_res.headers.get("Content-Encoding"), "gzip")
+            self.assertIn("max-age=604800", css_res.headers.get("Cache-Control", ""))
+            decompressed = gzip.decompress(css_res.data).decode("utf-8")
+            self.assertIn("--teal", decompressed)
+
+        with self.client.get("/static/customer-app/icons/icon-192.png") as png_res:
+            self.assertEqual(png_res.status_code, 200)
+            self.assertIn("immutable", png_res.headers.get("Cache-Control", ""))
+
+        # 3. Lazy-load pagination on Customer and Owner order history
+        self.client.post("/api/owner/login", json={"pin": "2468"})
+        dash_limited = self.client.get("/api/owner/dashboard?limit=1").get_json()
+        self.assertIn("total_orders_count", dash_limited)
+        self.assertIn("has_more_orders", dash_limited)
+        # Seeded customer summaries are lightweight (no nested orders list)
+        self.assertNotIn("orders", dash_limited["customers"][0])
+        self.assertIn("orders_count", dash_limited["customers"][0])
+
+        page_res = self.client.get("/api/owner/orders?status=ALL&offset=0&limit=2").get_json()
+        self.assertEqual(len(page_res["orders"]), 2)
+        self.assertTrue(page_res["has_more"])
+
+        cust_page = self.client.get("/api/customers/GLS-1001/orders?offset=0&limit=1").get_json()
+        self.assertEqual(len(cust_page["orders"]), 1)
+        self.assertGreaterEqual(cust_page["total_count"], 2)
+        self.assertTrue(cust_page["has_more"])
 
 
 if __name__ == "__main__":
