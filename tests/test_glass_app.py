@@ -8,7 +8,7 @@ from datetime import date, timedelta
 
 from sqlalchemy import event
 
-from app import create_app
+from app import create_app, resolve_database_uri
 from backend.calculations import (
     calculate_customer_ledger,
     calculate_glass_weight_kg,
@@ -373,6 +373,30 @@ class EndToEndApiTests(unittest.TestCase):
         self.assertEqual(len(cust_page["orders"]), 1)
         self.assertGreaterEqual(cust_page["total_count"], 2)
         self.assertTrue(cust_page["has_more"])
+
+    def test_database_url_resolution_postgres_and_sqlite_fallback(self):
+        orig = os.environ.get("DATABASE_URL")
+        try:
+            os.environ.pop("DATABASE_URL", None)
+            self.assertEqual(
+                resolve_database_uri("sqlite:///local.db"),
+                "sqlite:///local.db",
+            )
+            os.environ["DATABASE_URL"] = "postgres://user:pass@host:5432/glassdb"
+            self.assertEqual(
+                resolve_database_uri("sqlite:///local.db"),
+                "postgresql://user:pass@host:5432/glassdb",
+            )
+            os.environ["DATABASE_URL"] = "postgresql://user:pass@host:5432/glassdb"
+            self.assertEqual(
+                resolve_database_uri("sqlite:///local.db"),
+                "postgresql://user:pass@host:5432/glassdb",
+            )
+        finally:
+            if orig is None:
+                os.environ.pop("DATABASE_URL", None)
+            else:
+                os.environ["DATABASE_URL"] = orig
 
 
 if __name__ == "__main__":

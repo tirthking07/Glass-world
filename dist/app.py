@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from flask import Flask, request
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from backend.config import Config
 from backend.models import db
@@ -78,21 +78,34 @@ def _register_performance_hooks(app: Flask) -> None:
         return response
 
 
+def resolve_database_uri(default_uri: str) -> str:
+    """Use DATABASE_URL when set (normalizing postgres:// -> postgresql://), else fall back to SQLite."""
+    database_url = (os.environ.get("DATABASE_URL") or "").strip()
+    if database_url:
+        if database_url.startswith("postgres://"):
+            database_url = database_url.replace("postgres://", "postgresql://", 1)
+        return database_url
+    return default_uri
+
+
 def ensure_schema_columns() -> None:
-    """Safely add newly introduced columns to existing SQLite databases."""
-    order_cols = {row[1] for row in db.session.execute(text("PRAGMA table_info(orders)")).fetchall()}
+    """Safely add newly introduced columns to existing databases (SQLite & PostgreSQL)."""
+    inspector = inspect(db.engine)
     changed = False
-    if order_cols and "gst_mode" not in order_cols:
-        db.session.execute(
-            text("ALTER TABLE orders ADD COLUMN gst_mode VARCHAR(16) NOT NULL DEFAULT 'CGST_SGST'")
-        )
-        changed = True
-    item_cols = {row[1] for row in db.session.execute(text("PRAGMA table_info(order_items)")).fetchall()}
-    if item_cols and "location_tag" not in item_cols:
-        db.session.execute(
-            text("ALTER TABLE order_items ADD COLUMN location_tag VARCHAR(120) NOT NULL DEFAULT ''")
-        )
-        changed = True
+    if inspector.has_table("orders"):
+        order_cols = {col["name"] for col in inspector.get_columns("orders")}
+        if "gst_mode" not in order_cols:
+            db.session.execute(
+                text("ALTER TABLE orders ADD COLUMN gst_mode VARCHAR(16) NOT NULL DEFAULT 'CGST_SGST'")
+            )
+            changed = True
+    if inspector.has_table("order_items"):
+        item_cols = {col["name"] for col in inspector.get_columns("order_items")}
+        if "location_tag" not in item_cols:
+            db.session.execute(
+                text("ALTER TABLE order_items ADD COLUMN location_tag VARCHAR(120) NOT NULL DEFAULT ''")
+            )
+            changed = True
     if changed:
         db.session.commit()
 
@@ -104,8 +117,15 @@ def create_app(test_config: dict | None = None, seed: bool = True) -> Flask:
         static_folder="static",
     )
     app.config.from_object(Config)
+    app.config["SQLALCHEMY_DATABASE_URI"] = resolve_database_uri(app.config["SQLALCHEMY_DATABASE_URI"])
     if test_config:
         app.config.update(test_config)
+
+    if str(app.config.get("SQLALCHEMY_DATABASE_URI", "")).startswith("postgresql://"):
+        engine_opts = dict(app.config.get("SQLALCHEMY_ENGINE_OPTIONS") or {})
+        engine_opts.setdefault("pool_pre_ping", True)
+        engine_opts.setdefault("pool_recycle", 300)
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_opts
 
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     Path(app.config["UPLOAD_FOLDER"]).mkdir(parents=True, exist_ok=True)

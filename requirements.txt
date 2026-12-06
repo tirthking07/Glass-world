@@ -5,3 +5,4 @@ Werkzeug==3.0.4
 bcrypt==5.0.0
 gunicorn
 Flask-Compress
+psycopg2-binary
