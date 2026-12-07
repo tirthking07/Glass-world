@@ -40,3 +40,5 @@ class Config:
         "cutout_charge": 150.0,
     }
     DUE_SOON_DAYS = 3
+    SSE_MAX_SECONDS = float(os.environ.get("GLASSFLOW_SSE_MAX_SECONDS", "20"))
+    SSE_HEARTBEAT_SECONDS = float(os.environ.get("GLASSFLOW_SSE_HEARTBEAT_SECONDS", "5"))

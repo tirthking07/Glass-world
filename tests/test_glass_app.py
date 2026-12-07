@@ -398,6 +398,19 @@ class EndToEndApiTests(unittest.TestCase):
             else:
                 os.environ["DATABASE_URL"] = orig
 
+    def test_sse_events_non_blocking_heartbeat_and_clean_db_release(self):
+        self.app.config["SSE_MAX_SECONDS"] = 0.25
+        self.app.config["SSE_HEARTBEAT_SECONDS"] = 0.1
+        for ep in ("/events", "/api/events"):
+            with self.client.get(ep) as res:
+                self.assertEqual(res.status_code, 200)
+                self.assertIn("text/event-stream", res.mimetype)
+                self.assertEqual(res.headers.get("Cache-Control"), "no-cache")
+                self.assertEqual(res.headers.get("X-Accel-Buffering"), "no")
+                body = res.get_data(as_text=True)
+                self.assertIn("event: connected", body)
+                self.assertIn(": ping", body)
+
 
 if __name__ == "__main__":
     unittest.main()

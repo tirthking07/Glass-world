@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import time
 import uuid
 from datetime import date, datetime, timezone
 from functools import wraps
@@ -173,21 +174,35 @@ def health():
     return jsonify({"status": "ok", "settings": get_settings_dict()})
 
 
+@api_bp.route("/events")
 @api_bp.route("/api/events")
 def sse_events():
+    max_seconds = min(24.0, max(0.1, float(current_app.config.get("SSE_MAX_SECONDS", 20.0))))
+    heartbeat_seconds = max(0.1, float(current_app.config.get("SSE_HEARTBEAT_SECONDS", 5.0)))
+
+    # Ensure no SQLAlchemy session/connection is held while streaming
+    db.session.remove()
+
     @stream_with_context
     def event_stream():
         q = broker.subscribe()
+        deadline = time.monotonic() + max_seconds
         try:
-            yield "event: connected\ndata: {\"ok\": true}\n\n"
+            db.session.remove()
+            yield "retry: 2000\nevent: connected\ndata: {\"ok\": true}\n\n"
             while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                wait_for = min(heartbeat_seconds, remaining)
                 try:
-                    msg = q.get(timeout=20)
+                    msg = q.get(timeout=wait_for)
                     yield msg
                 except queue.Empty:
-                    yield ": keepalive\n\n"
+                    yield ": ping\n\n"
         finally:
             broker.unsubscribe(q)
+            db.session.remove()
 
     return Response(
         event_stream(),

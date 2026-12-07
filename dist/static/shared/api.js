@@ -1,6 +1,20 @@
 /**
- * Shared lightweight HTTP + SSE real-time sync client.
+ * Shared lightweight HTTP + single-instance SSE real-time sync client.
  */
+
+let activeEventSource = null;
+let activeRetryTimer = null;
+let activeListeners = null;
+let unloadBound = false;
+
+export function closeRealtime() {
+  clearTimeout(activeRetryTimer);
+  activeRetryTimer = null;
+  if (activeEventSource) {
+    activeEventSource.close();
+    activeEventSource = null;
+  }
+}
 
 export async function apiRequest(url, options = {}) {
   const opts = {
@@ -23,31 +37,59 @@ export async function apiRequest(url, options = {}) {
 }
 
 export function subscribeRealtime(onEvent, onStatusChange) {
-  let es = null;
-  let retryTimer = null;
+  // Guarantee only one active EventSource exists at any time
+  closeRealtime();
+  activeListeners = { onEvent, onStatusChange };
+
+  if (!unloadBound && typeof window !== "undefined") {
+    unloadBound = true;
+    window.addEventListener("beforeunload", closeRealtime);
+  }
+
+  let consecutiveErrors = 0;
 
   function connect() {
-    if (es) es.close();
-    es = new EventSource("/api/events");
-    es.addEventListener("connected", () => onStatusChange?.(true));
+    // Close any lingering instance before opening a fresh stream
+    if (activeEventSource) {
+      activeEventSource.close();
+      activeEventSource = null;
+    }
+    const es = new EventSource("/api/events");
+    activeEventSource = es;
+
+    es.addEventListener("connected", () => {
+      consecutiveErrors = 0;
+      activeListeners?.onStatusChange?.(true);
+    });
+
     es.addEventListener("sync", (ev) => {
+      consecutiveErrors = 0;
       try {
-        onEvent?.(JSON.parse(ev.data));
+        activeListeners?.onEvent?.(JSON.parse(ev.data));
       } catch {
-        onEvent?.({ type: "refresh" });
+        activeListeners?.onEvent?.({ type: "refresh" });
       }
     });
+
     es.onerror = () => {
-      onStatusChange?.(false);
-      es.close();
-      clearTimeout(retryTimer);
-      retryTimer = setTimeout(connect, 3500);
+      consecutiveErrors += 1;
+      if (consecutiveErrors > 1 || navigator.onLine === false) {
+        activeListeners?.onStatusChange?.(false);
+      }
+      if (activeEventSource === es) {
+        es.close();
+        activeEventSource = null;
+      } else {
+        es.close();
+      }
+      clearTimeout(activeRetryTimer);
+      activeRetryTimer = setTimeout(connect, 2500);
     };
   }
 
   connect();
   return () => {
-    clearTimeout(retryTimer);
-    if (es) es.close();
+    activeListeners = null;
+    closeRealtime();
   };
 }
