@@ -268,7 +268,7 @@ class EndToEndApiTests(unittest.TestCase):
 
         # Create & quote order for GLS-1003
         dash = self.client.get("/api/owner/dashboard").get_json()
-        pending = next(o for o in dash["all_orders"] if o["customer_id"] == "GLS-1003")
+        pending = next(o for o in dash["orders"] if o["customer_id"] == "GLS-1003")
         q_res = self.client.post(
             f"/api/owner/orders/{pending['id']}/quote",
             json={
@@ -361,6 +361,7 @@ class EndToEndApiTests(unittest.TestCase):
         dash_limited = self.client.get("/api/owner/dashboard?limit=1").get_json()
         self.assertIn("total_orders_count", dash_limited)
         self.assertIn("has_more_orders", dash_limited)
+        self.assertNotIn("all_orders", dash_limited)
         # Seeded customer summaries are lightweight (no nested orders list)
         self.assertNotIn("orders", dash_limited["customers"][0])
         self.assertIn("orders_count", dash_limited["customers"][0])
@@ -401,15 +402,26 @@ class EndToEndApiTests(unittest.TestCase):
     def test_sse_events_non_blocking_heartbeat_and_clean_db_release(self):
         self.app.config["SSE_MAX_SECONDS"] = 0.25
         self.app.config["SSE_HEARTBEAT_SECONDS"] = 0.1
-        for ep in ("/events", "/api/events"):
-            with self.client.get(ep) as res:
-                self.assertEqual(res.status_code, 200)
-                self.assertIn("text/event-stream", res.mimetype)
-                self.assertEqual(res.headers.get("Cache-Control"), "no-cache")
-                self.assertEqual(res.headers.get("X-Accel-Buffering"), "no")
-                body = res.get_data(as_text=True)
-                self.assertIn("event: connected", body)
-                self.assertIn(": ping", body)
+        queries = []
+        with self.app.app_context():
+            def _count_sql(conn, cursor, statement, parameters, context, executemany):
+                queries.append(statement)
+
+            event.listen(db.engine, "before_cursor_execute", _count_sql)
+            try:
+                for ep in ("/events", "/api/events"):
+                    with self.client.get(ep) as res:
+                        self.assertEqual(res.status_code, 200)
+                        self.assertIn("text/event-stream", res.mimetype)
+                        self.assertEqual(res.headers.get("Cache-Control"), "no-cache")
+                        self.assertEqual(res.headers.get("X-Accel-Buffering"), "no")
+                        body = res.get_data(as_text=True)
+                        self.assertIn("retry: 12000", body)
+                        self.assertIn("event: connected", body)
+                        self.assertIn(": ping", body)
+            finally:
+                event.remove(db.engine, "before_cursor_execute", _count_sql)
+        self.assertEqual(len(queries), 0)
 
 
 if __name__ == "__main__":

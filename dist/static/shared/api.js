@@ -1,11 +1,16 @@
 /**
- * Shared lightweight HTTP + single-instance SSE real-time sync client.
+ * Shared lightweight HTTP + single-instance SSE real-time sync client
+ * with 12-30s reconnect backoff and visibility awareness.
  */
+
+const BASE_RECONNECT_MS = 12000;
+const MAX_RECONNECT_MS = 30000;
 
 let activeEventSource = null;
 let activeRetryTimer = null;
 let activeListeners = null;
-let unloadBound = false;
+let lifecycleBound = false;
+let consecutiveErrors = 0;
 
 export function closeRealtime() {
   clearTimeout(activeRetryTimer);
@@ -36,58 +41,73 @@ export async function apiRequest(url, options = {}) {
   return data;
 }
 
-export function subscribeRealtime(onEvent, onStatusChange) {
-  // Guarantee only one active EventSource exists at any time
-  closeRealtime();
-  activeListeners = { onEvent, onStatusChange };
+function scheduleReconnect() {
+  clearTimeout(activeRetryTimer);
+  activeRetryTimer = null;
+  if (!activeListeners) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
 
-  if (!unloadBound && typeof window !== "undefined") {
-    unloadBound = true;
-    window.addEventListener("beforeunload", closeRealtime);
+  // 12s after clean close/first error; step up to 18s -> 27s -> 30s on consecutive failures
+  const delay =
+    consecutiveErrors <= 1
+      ? BASE_RECONNECT_MS
+      : Math.min(MAX_RECONNECT_MS, Math.round(BASE_RECONNECT_MS * Math.pow(1.5, consecutiveErrors - 1)));
+  activeRetryTimer = setTimeout(connectSingleton, delay);
+}
+
+function connectSingleton() {
+  clearTimeout(activeRetryTimer);
+  activeRetryTimer = null;
+  if (!activeListeners) return;
+  if (activeEventSource && activeEventSource.readyState !== EventSource.CLOSED) {
+    return; // Single EventSource already open or connecting
   }
 
-  let consecutiveErrors = 0;
+  const es = new EventSource("/api/events");
+  activeEventSource = es;
 
-  function connect() {
-    // Close any lingering instance before opening a fresh stream
-    if (activeEventSource) {
-      activeEventSource.close();
+  es.addEventListener("connected", () => {
+    consecutiveErrors = 0;
+    activeListeners?.onStatusChange?.(true);
+  });
+
+  es.addEventListener("sync", (ev) => {
+    consecutiveErrors = 0;
+    try {
+      activeListeners?.onEvent?.(JSON.parse(ev.data));
+    } catch {
+      activeListeners?.onEvent?.({ type: "refresh" });
+    }
+  });
+
+  es.onerror = () => {
+    consecutiveErrors += 1;
+    if (consecutiveErrors > 1 || navigator.onLine === false) {
+      activeListeners?.onStatusChange?.(false);
+    }
+    if (activeEventSource === es) {
       activeEventSource = null;
     }
-    const es = new EventSource("/api/events");
-    activeEventSource = es;
+    es.close();
+    scheduleReconnect();
+  };
+}
 
-    es.addEventListener("connected", () => {
-      consecutiveErrors = 0;
-      activeListeners?.onStatusChange?.(true);
-    });
+export function subscribeRealtime(onEvent, onStatusChange) {
+  activeListeners = { onEvent, onStatusChange };
 
-    es.addEventListener("sync", (ev) => {
-      consecutiveErrors = 0;
-      try {
-        activeListeners?.onEvent?.(JSON.parse(ev.data));
-      } catch {
-        activeListeners?.onEvent?.({ type: "refresh" });
+  if (!lifecycleBound && typeof window !== "undefined") {
+    lifecycleBound = true;
+    window.addEventListener("beforeunload", closeRealtime);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && activeListeners && !activeEventSource && !activeRetryTimer) {
+        consecutiveErrors = 0;
+        connectSingleton();
       }
     });
-
-    es.onerror = () => {
-      consecutiveErrors += 1;
-      if (consecutiveErrors > 1 || navigator.onLine === false) {
-        activeListeners?.onStatusChange?.(false);
-      }
-      if (activeEventSource === es) {
-        es.close();
-        activeEventSource = null;
-      } else {
-        es.close();
-      }
-      clearTimeout(activeRetryTimer);
-      activeRetryTimer = setTimeout(connect, 2500);
-    };
   }
 
-  connect();
+  connectSingleton();
   return () => {
     activeListeners = null;
     closeRealtime();

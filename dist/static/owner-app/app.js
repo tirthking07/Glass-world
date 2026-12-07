@@ -78,18 +78,23 @@ function getProcPresets() {
 
 async function loadData() {
   try {
-    const sess = await apiRequest("/api/owner/session");
-    state.authenticated = sess.authenticated;
-    if (state.authenticated) {
-      state.dashboard = await apiRequest("/api/owner/dashboard");
-      state.settings = state.dashboard.settings || state.settings;
-    } else {
-      const h = await apiRequest("/api/health");
-      state.settings = h.settings || state.settings;
-    }
+    state.dashboard = await apiRequest("/api/owner/dashboard");
+    state.authenticated = true;
+    state.settings = state.dashboard.settings || state.settings;
     state.estimator.rounding = Number(state.settings.rounding_inches || 0);
   } catch (err) {
-    toast(err.message || "Connection error", "error");
+    if (err.status === 401) {
+      state.authenticated = false;
+      state.dashboard = null;
+      try {
+        const h = await apiRequest("/api/health");
+        state.settings = h.settings || state.settings;
+      } catch {
+        // ignore offline fallback
+      }
+    } else {
+      toast(err.message || "Connection error", "error");
+    }
   }
 }
 
@@ -209,7 +214,7 @@ function renderInboxTab() {
   const dash = state.dashboard;
   const k = dash.kpis;
   const cur = state.settings.currency || "₹";
-  const orders = dash.all_orders || [];
+  const orders = dash.orders || [];
   const incomingQuotes = orders.filter((o) => o.status === "QUOTE_REQUESTED" || o.status === "CHANGES_REQUESTED");
   const dues = orders.filter((o) => o.is_billed && o.balance_due > 0);
 
@@ -306,7 +311,7 @@ function renderInboxTab() {
 
 function renderOrdersTab() {
   const cur = state.settings.currency || "₹";
-  const all = state.dashboard.all_orders || [];
+  const all = state.dashboard.orders || [];
   const q = state.orderSearch.trim().toLowerCase();
 
   const filtered = all.filter((o) => {
@@ -569,7 +574,7 @@ function renderSettingsTab() {
    MODALS: QUOTATION BUILDER (WITH PRESETS), STATUS, PAYMENT & ESTIMATOR
    ============================================================================ */
 function findOrderById(id) {
-  return (state.dashboard?.all_orders || []).find((o) => String(o.id) === String(id));
+  return (state.dashboard?.orders || []).find((o) => String(o.id) === String(id));
 }
 
 function openOrderModal(orderId, mode) {

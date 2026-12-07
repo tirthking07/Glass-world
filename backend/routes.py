@@ -189,7 +189,7 @@ def sse_events():
         deadline = time.monotonic() + max_seconds
         try:
             db.session.remove()
-            yield "retry: 2000\nevent: connected\ndata: {\"ok\": true}\n\n"
+            yield "retry: 12000\nevent: connected\ndata: {\"ok\": true}\n\n"
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -566,7 +566,11 @@ def owner_dashboard():
     include_all = request.args.get("include_all") == "1"
 
     agg = compute_ledgers_and_kpis_sql()
-    customers = Customer.query.order_by(Customer.created_at.desc()).all()
+    customer_rows = (
+        db.session.query(Customer.id, Customer.customer_id, Customer.name, Customer.phone, Customer.created_at)
+        .order_by(Customer.created_at.desc())
+        .all()
+    )
     customer_summaries = [
         serialize_customer_summary(
             c,
@@ -574,7 +578,7 @@ def owner_dashboard():
             orders_count=agg["orders_count_by_customer"].get(c.id, 0),
             first_due_order_id=(agg["pending_due_ids_by_customer"].get(c.id) or [None])[0],
         )
-        for c in customers
+        for c in customer_rows
     ]
 
     kpis = {
@@ -582,54 +586,37 @@ def owner_dashboard():
         **agg["kpis"],
     }
 
-    total_orders_count = Order.query.count()
-    base_q = load_orders_with_relations(
-        Order.query.order_by(Order.updated_at.desc(), Order.id.desc())
-    )
+    total_orders_count = agg["total_orders_count"]
     if include_all:
-        orders_orm = base_q.all()
+        orders_orm = load_orders_with_relations(
+            Order.query.order_by(Order.updated_at.desc(), Order.id.desc())
+        ).all()
     else:
-        active_statuses = {"QUOTE_REQUESTED", "QUOTATION_SENT", "CHANGES_REQUESTED", "ORDER_PLACED", "IN_PREPARATION"}
-        recent_rows = base_q.limit(limit).all()
-        recent_ids = {o.id for o in recent_rows}
-        extra_due_ids = [
-            oid
-            for ids in agg["pending_due_ids_by_customer"].values()
-            for oid in ids
-            if oid not in recent_ids
-        ]
-        extra_due = (
-            load_orders_with_relations(Order.query.filter(Order.id.in_(extra_due_ids))).all()
-            if extra_due_ids
+        needed_ids = agg["active_order_ids"] | agg["due_order_ids"] | set(agg["ordered_order_ids"][:limit])
+        orders_orm = (
+            load_orders_with_relations(
+                Order.query.filter(Order.id.in_(needed_ids)).order_by(Order.updated_at.desc(), Order.id.desc())
+            ).all()
+            if needed_ids
             else []
         )
-        extra_active = (
-            load_orders_with_relations(
-                Order.query.filter(Order.status.in_(active_statuses), ~Order.id.in_(recent_ids | set(extra_due_ids)))
-            ).all()
-        )
-        orders_orm = extra_active + extra_due + recent_rows
-        orders_orm.sort(key=lambda o: (o.updated_at, o.id), reverse=True)
 
     orders_serialized = [serialize_order(o, settings=settings) for o in orders_orm]
-
-    notifs = (
-        Notification.query.filter_by(target_role="OWNER")
-        .order_by(Notification.created_at.desc())
-        .limit(20)
-        .all()
+    unread_count = (
+        db.session.query(db.func.count(Notification.id))
+        .filter_by(target_role="OWNER", is_read=False)
+        .scalar()
+        or 0
     )
 
     return jsonify({
         "settings": settings,
         "kpis": kpis,
         "orders": orders_serialized,
-        "all_orders": orders_serialized,
         "total_orders_count": total_orders_count,
         "has_more_orders": len(orders_serialized) < total_orders_count,
         "customers": customer_summaries,
-        "notifications": [_serialize_notification(n) for n in notifs],
-        "unread_notifications": sum(1 for n in notifs if not n.is_read),
+        "unread_notifications": int(unread_count),
     })
 
 

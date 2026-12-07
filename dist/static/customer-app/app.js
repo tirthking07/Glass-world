@@ -108,14 +108,6 @@ function setCustomerId(cid) {
 }
 
 async function loadData() {
-  try {
-    const h = await apiRequest("/api/health");
-    state.settings = h.settings || state.settings;
-    state.estimator.rounding = Number(state.settings.rounding_inches || 0);
-  } catch {
-    // offline fallback
-  }
-
   if (state.customerId) {
     try {
       const prof = await apiRequest(`/api/customers/${encodeURIComponent(state.customerId)}/profile`);
@@ -128,6 +120,16 @@ async function loadData() {
         setCustomerId("");
         state.profile = null;
       }
+    }
+  }
+
+  try {
+    const h = await apiRequest("/api/health");
+    state.settings = h.settings || state.settings;
+    state.estimator.rounding = Number(state.settings.rounding_inches || 0);
+  } catch {
+    // offline fallback
+  }
     }
   }
 

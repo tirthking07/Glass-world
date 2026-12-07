@@ -326,7 +326,9 @@ def compute_ledgers_and_kpis_sql(
 ) -> dict[str, Any]:
     """Compute exact per-customer ledgers and business KPIs via 2 lightweight scalar SQL queries."""
     pay_q = db.session.query(Payment.order_id, func.coalesce(func.sum(Payment.amount), 0.0))
-    ord_q = db.session.query(Order.id, Order.customer_pk, Order.status, Order.grand_total, Order.due_date)
+    ord_q = db.session.query(
+        Order.id, Order.customer_pk, Order.status, Order.grand_total, Order.due_date, Order.updated_at
+    ).order_by(Order.updated_at.desc(), Order.id.desc())
     if customer_pk is not None:
         pay_q = pay_q.filter(Payment.customer_pk == customer_pk)
         ord_q = ord_q.filter(Order.customer_pk == customer_pk)
@@ -336,6 +338,10 @@ def compute_ledgers_and_kpis_sql(
 
     by_customer: dict[int, list[dict[str, Any]]] = {}
     pending_due_order_ids_by_cust: dict[int, list[int]] = {}
+    ordered_order_ids: list[int] = []
+    active_order_ids: set[int] = set()
+    due_order_ids: set[int] = set()
+    active_statuses = {"QUOTE_REQUESTED", "QUOTATION_SENT", "CHANGES_REQUESTED", "ORDER_PLACED", "IN_PREPARATION"}
     biz = {
         "pending_quotes": 0,
         "quote_requests_waiting": 0,
@@ -350,7 +356,10 @@ def compute_ledgers_and_kpis_sql(
         "business_outstanding": 0.0,
     }
 
-    for oid, cpk, status, grand_total, due_date in order_rows:
+    for oid, cpk, status, grand_total, due_date, _updated_at in order_rows:
+        ordered_order_ids.append(oid)
+        if status in active_statuses:
+            active_order_ids.add(oid)
         paid_amt = paid_by_order.get(oid, 0.0)
         ps = calculate_payment_summary(
             status=status,
@@ -369,6 +378,7 @@ def compute_ledgers_and_kpis_sql(
         by_customer.setdefault(cpk, []).append(summary_entry)
         if ps["is_billed"] and ps["balance_due"] > 0:
             pending_due_order_ids_by_cust.setdefault(cpk, []).append(oid)
+            due_order_ids.add(oid)
 
         if status in {"QUOTE_REQUESTED", "QUOTATION_SENT", "CHANGES_REQUESTED"}:
             biz["pending_quotes"] += 1
@@ -401,12 +411,16 @@ def compute_ledgers_and_kpis_sql(
         "ledgers_by_customer": ledgers_by_cust,
         "orders_count_by_customer": {cpk: len(entries) for cpk, entries in by_customer.items()},
         "pending_due_ids_by_customer": pending_due_order_ids_by_cust,
+        "ordered_order_ids": ordered_order_ids,
+        "active_order_ids": active_order_ids,
+        "due_order_ids": due_order_ids,
+        "total_orders_count": len(ordered_order_ids),
         "kpis": biz,
     }
 
 
 def serialize_customer_summary(
-    customer: Customer,
+    customer: Any,
     ledger: dict[str, Any] | None = None,
     orders_count: int = 0,
     first_due_order_id: int | None = None,
@@ -416,8 +430,7 @@ def serialize_customer_summary(
         "customer_id": customer.customer_id,
         "name": customer.name,
         "phone": customer.phone,
-        "address": customer.address,
-        "created_at": customer.created_at.isoformat(),
+        "created_at": customer.created_at.isoformat() if customer.created_at else "",
         "orders_count": orders_count,
         "first_due_order_id": first_due_order_id,
         "ledger": ledger or calculate_customer_ledger([]),
