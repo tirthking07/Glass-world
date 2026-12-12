@@ -49,7 +49,10 @@ def _register_performance_hooks(app: Flask) -> None:
             if "/icons/" in path or path.endswith((".png", ".svg", ".webp", ".woff2")):
                 response.headers["Cache-Control"] = "public, max-age=2592000, immutable"
             elif path.endswith((".css", ".js")):
-                response.headers["Cache-Control"] = "public, max-age=604800"
+                if request.args.get("v"):
+                    response.headers["Cache-Control"] = "public, max-age=604800"
+                else:
+                    response.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
             elif path.endswith("manifest.json"):
                 response.headers["Cache-Control"] = "public, max-age=3600"
         elif path.endswith("sw.js"):

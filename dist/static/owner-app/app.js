@@ -210,20 +210,34 @@ function renderPinGate() {
   `;
 }
 
+function getDashboardOrders(dash) {
+  if (!dash) return [];
+  if (Array.isArray(dash.orders)) return dash.orders;
+  if (Array.isArray(dash.all_orders)) return dash.all_orders;
+  return [];
+}
+
 function renderInboxTab() {
   const dash = state.dashboard;
-  const k = dash.kpis;
+  const k = dash.kpis || {};
   const cur = state.settings.currency || "₹";
-  const orders = dash.orders || [];
-  const incomingQuotes = orders.filter((o) => o.status === "QUOTE_REQUESTED" || o.status === "CHANGES_REQUESTED");
+  const orders = getDashboardOrders(dash);
+  const incomingQuotes =
+    Array.isArray(dash.quotes) && dash.quotes.length
+      ? dash.quotes
+      : orders.filter((o) => {
+          const st = String(o.status || "").trim().toUpperCase();
+          return st === "QUOTE_REQUESTED" || st === "CHANGES_REQUESTED";
+        });
   const dues = orders.filter((o) => o.is_billed && o.balance_due > 0);
+  const incomingCount = k.quote_requests_waiting ?? incomingQuotes.length;
 
   return `
     <div class="kpi-grid-2">
       <div class="kpi-tile">
         <div class="kpi-tile-label">Incoming Quotes</div>
-        <div class="kpi-tile-val mono" style="color:var(--amber-fg)">${k.quote_requests_waiting}</div>
-        <div style="font-size:12px;color:var(--muted)">${k.pending_quotes} total pending</div>
+        <div class="kpi-tile-val mono" style="color:var(--amber-fg)">${incomingCount}</div>
+        <div style="font-size:12px;color:var(--muted)">${k.pending_quotes ?? incomingQuotes.length} total pending</div>
       </div>
       <div class="kpi-tile">
         <div class="kpi-tile-label">Active Orders</div>
@@ -259,7 +273,7 @@ function renderInboxTab() {
                   <div class="row-between">
                     <div>
                       <strong class="mono">${escapeHtml(o.order_number)}</strong> · <strong>${escapeHtml(o.customer_name)}</strong>
-                      <div class="tabular" style="font-size:12px;color:var(--muted)"><span class="mono">${escapeHtml(o.customer_id)}</span> · ${o.items.length} item(s) · ${o.total_sqft} sq.ft · ~${o.total_weight_kg || 0} kg</div>
+                      <div class="tabular" style="font-size:12px;color:var(--muted)"><span class="mono">${escapeHtml(o.customer_id)}</span> · ${(o.items || []).length} item(s) · ${o.total_sqft ?? 0} sq.ft · ~${o.total_weight_kg || 0} kg</div>
                     </div>
                     <span class="pill pill-amber">${escapeHtml(o.status_label)}</span>
                   </div>
@@ -311,7 +325,7 @@ function renderInboxTab() {
 
 function renderOrdersTab() {
   const cur = state.settings.currency || "₹";
-  const all = state.dashboard.orders || [];
+  const all = getDashboardOrders(state.dashboard);
   const q = state.orderSearch.trim().toLowerCase();
 
   const filtered = all.filter((o) => {
@@ -574,7 +588,7 @@ function renderSettingsTab() {
    MODALS: QUOTATION BUILDER (WITH PRESETS), STATUS, PAYMENT & ESTIMATOR
    ============================================================================ */
 function findOrderById(id) {
-  return (state.dashboard?.orders || []).find((o) => String(o.id) === String(id));
+  return getDashboardOrders(state.dashboard).find((o) => String(o.id) === String(id));
 }
 
 function openOrderModal(orderId, mode) {

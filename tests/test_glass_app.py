@@ -348,9 +348,13 @@ class EndToEndApiTests(unittest.TestCase):
         with self.client.get("/static/shared/theme.css", headers={"Accept-Encoding": "gzip"}) as css_res:
             self.assertEqual(css_res.status_code, 200)
             self.assertEqual(css_res.headers.get("Content-Encoding"), "gzip")
-            self.assertIn("max-age=604800", css_res.headers.get("Cache-Control", ""))
+            self.assertIn("must-revalidate", css_res.headers.get("Cache-Control", ""))
             decompressed = gzip.decompress(css_res.data).decode("utf-8")
             self.assertIn("--teal", decompressed)
+
+        with self.client.get("/static/shared/theme.css?v=20261207", headers={"Accept-Encoding": "gzip"}) as v_css_res:
+            self.assertEqual(v_css_res.status_code, 200)
+            self.assertIn("max-age=604800", v_css_res.headers.get("Cache-Control", ""))
 
         with self.client.get("/static/customer-app/icons/icon-192.png") as png_res:
             self.assertEqual(png_res.status_code, 200)
@@ -365,6 +369,9 @@ class EndToEndApiTests(unittest.TestCase):
         # Seeded customer summaries are lightweight (no nested orders list)
         self.assertNotIn("orders", dash_limited["customers"][0])
         self.assertIn("orders_count", dash_limited["customers"][0])
+        # Incoming quote requests appear inside orders with status QUOTE_REQUESTED matching KPI count
+        waiting_orders = [o for o in dash_limited["orders"] if o["status"] in {"QUOTE_REQUESTED", "CHANGES_REQUESTED"}]
+        self.assertEqual(len(waiting_orders), dash_limited["kpis"]["quote_requests_waiting"])
 
         page_res = self.client.get("/api/owner/orders?status=ALL&offset=0&limit=2").get_json()
         self.assertEqual(len(page_res["orders"]), 2)
