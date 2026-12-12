@@ -1,13 +1,13 @@
-const CACHE_NAME = "glassflow-owner-v4";
+const CACHE_NAME = "glassflow-owner-v5";
 const SHELL_ASSETS = [
   "/owner-app",
   "/owner-app/manifest.json",
-  "/static/shared/theme.css?v=20261207",
+  "/static/shared/theme.css?v=20261212",
   "/static/shared/api.js",
   "/static/shared/calc.js",
   "/static/shared/share.js",
   "/static/shared/pwa.js",
-  "/static/owner-app/app.js?v=20261207",
+  "/static/owner-app/app.js?v=20261212",
   "/static/owner-app/icons/icon-192.png",
   "/static/owner-app/icons/apple-touch-icon.png"
 ];

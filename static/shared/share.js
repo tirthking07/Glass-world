@@ -16,7 +16,7 @@ export function formatOrderSummaryText(order, settings, docType = "invoice") {
     `Status: ${order.status_label}`,
     "",
     "*Items:*",
-    ...order.items.map(
+    ...(order.items || []).map(
       (it, idx) =>
         `${idx + 1}. ${it.glass_type} (${it.thickness}) ${it.width}×${it.height} ${it.unit} × ${it.quantity} = ${it.total_sqft} sq.ft (${fmtMoney(it.line_total, cur)})`
     ),

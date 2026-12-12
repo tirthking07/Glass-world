@@ -430,6 +430,32 @@ class EndToEndApiTests(unittest.TestCase):
                 event.remove(db.engine, "before_cursor_execute", _count_sql)
         self.assertEqual(len(queries), 0)
 
+    def test_customer_app_isolation_profile_and_js_integrity(self):
+        # 1. /customer-app HTML serves versioned customer JS and zero owner scripts
+        with self.client.get("/customer-app") as res:
+            self.assertEqual(res.status_code, 200)
+            self.assertIn(b"/static/customer-app/app.js?v=20261212", res.data)
+            self.assertNotIn(b"owner-app", res.data)
+
+        # 2. Seeded customer profiles load with orders, ledger, notifications, and settings
+        for cid in ("GLS-1001", "GLS-1002", "GLS-1003"):
+            with self.client.get(f"/api/customers/{cid}/profile") as prof_res:
+                self.assertEqual(prof_res.status_code, 200)
+                prof = prof_res.get_json()
+                self.assertEqual(prof["customer_id"], cid)
+                self.assertIn("ledger", prof)
+                self.assertIsInstance(prof["orders"], list)
+                self.assertIsInstance(prof["notifications"], list)
+                self.assertIn("settings", prof)
+
+        # 3. Verify all static JS files have balanced braces & parentheses
+        from pathlib import Path
+        static_dir = Path(__file__).resolve().parent.parent / "static"
+        for js_file in static_dir.rglob("*.js"):
+            src = js_file.read_text(encoding="utf-8")
+            self.assertEqual(src.count("{"), src.count("}"), f"Unbalanced braces in {js_file}")
+            self.assertEqual(src.count("("), src.count(")"), f"Unbalanced parens in {js_file}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-import { apiRequest, subscribeRealtime } from "/static/shared/api.js";
+import { apiRequest, closeRealtime, subscribeRealtime } from "/static/shared/api.js";
 import {
   calcGstBreakdown,
   calcItemArea,
@@ -136,7 +136,7 @@ function render() {
               <span class="brand-sub">Owner Console</span>
               <span class="sync-pill ${state.online ? "online" : ""}">
                 <span class="sync-dot ${state.online ? "online" : ""}"></span>
-                ${state.online ? "Live" : "Sync"}
+                <span class="sync-label">${state.online ? "Live" : "Sync"}</span>
               </span>
             </div>
           </div>
@@ -957,6 +957,7 @@ appEl.addEventListener("submit", async (e) => {
     try {
       await apiRequest("/api/owner/login", { method: "POST", body: { pin } });
       await loadData();
+      syncRealtimeSubscription();
       render();
       toast("Owner console unlocked", "success");
     } catch (err) {
@@ -1065,9 +1066,11 @@ async function handleAction(el) {
     state.estimator.rounding = Number(el.dataset.val) || 0;
     renderModal();
   } else if (action === "logout") {
+    closeRealtime();
     await apiRequest("/api/owner/logout", { method: "POST" });
     state.authenticated = false;
     state.dashboard = null;
+    state.online = false;
     render();
   } else if (action === "filter-orders") {
     state.orderFilter = el.dataset.filter;
@@ -1173,10 +1176,11 @@ modalEl.addEventListener("click", (e) => {
   if (target) handleAction(target);
 });
 
-async function boot() {
-  initPwa("/owner-app/sw.js", "/owner-app/", () => render());
-  await loadData();
-  render();
+function syncRealtimeSubscription() {
+  if (!state.authenticated) {
+    closeRealtime();
+    return;
+  }
   subscribeRealtime(
     async () => {
       if (!state.authenticated) return;
@@ -1186,14 +1190,20 @@ async function boot() {
     (online) => {
       state.online = online;
       const pill = document.querySelector(".sync-pill");
+      const label = pill?.querySelector(".sync-label");
       const dot = document.querySelector(".sync-dot");
-      if (pill) {
-        pill.classList.toggle("online", online);
-        pill.lastChild.textContent = online ? " Live" : " Sync";
-      }
+      if (pill) pill.classList.toggle("online", online);
+      if (label) label.textContent = online ? "Live" : "Sync";
       if (dot) dot.classList.toggle("online", online);
     }
   );
+}
+
+async function boot() {
+  initPwa("/owner-app/sw.js", "/owner-app/", () => render());
+  await loadData();
+  render();
+  syncRealtimeSubscription();
 }
 
 boot();

@@ -1,4 +1,4 @@
-import { apiRequest, subscribeRealtime } from "/static/shared/api.js";
+import { apiRequest, closeRealtime, subscribeRealtime } from "/static/shared/api.js";
 import {
   calcGlassWeightKg,
   calcItemArea,
@@ -83,6 +83,8 @@ const state = {
   draftImageUrl: "",
   online: false,
   submitting: false,
+  historyLoaded: false,
+  loadError: "",
   modalType: null, // "order" | "estimator" | "ios-install"
   modalOrderId: null,
   qrSvgs: {}, // lazy-generated UPI QR SVGs keyed by order.id
@@ -108,9 +110,11 @@ function setCustomerId(cid) {
 }
 
 async function loadData() {
+  state.loadError = "";
   if (state.customerId) {
     try {
-      const prof = await apiRequest(`/api/customers/${encodeURIComponent(state.customerId)}/profile`);
+      const qs = state.historyLoaded ? "?include_history=1" : "";
+      const prof = await apiRequest(`/api/customers/${encodeURIComponent(state.customerId)}/profile${qs}`);
       state.profile = prof;
       state.settings = prof.settings || state.settings;
       state.estimator.rounding = Number(state.settings.rounding_inches || 0);
@@ -119,6 +123,11 @@ async function loadData() {
       if (err.status === 404) {
         setCustomerId("");
         state.profile = null;
+        state.historyLoaded = false;
+        closeRealtime();
+      } else {
+        state.loadError = err.message || "Unable to load customer profile.";
+        return;
       }
     }
   }
@@ -129,8 +138,6 @@ async function loadData() {
     state.estimator.rounding = Number(state.settings.rounding_inches || 0);
   } catch {
     // offline fallback
-  }
-    }
   }
 
   if (!state.customerId) {
@@ -148,12 +155,28 @@ async function loadData() {
    RENDERING
    ============================================================================ */
 function render() {
-  if (!state.customerId || !state.profile) {
+  if (!state.customerId) {
     appEl.innerHTML = renderOnboarding();
     return;
   }
 
-  const orders = state.profile.orders || [];
+  if (!state.profile) {
+    appEl.innerHTML = `
+      <main class="gate-shell">
+        <div class="gate-card stack" style="text-align:center">
+          <div style="font-weight:800;font-size:17px">${escapeHtml(state.settings.business_name)}</div>
+          <div style="font-size:13px;color:var(--muted)">${escapeHtml(state.loadError || "Connecting to your customer account...")}</div>
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn btn-primary" style="flex:1" data-action="retry-load">Retry</button>
+            <button type="button" class="btn btn-outline" data-action="logout">Switch ID</button>
+          </div>
+        </div>
+      </main>
+    `;
+    return;
+  }
+
+  const orders = Array.isArray(state.profile.orders) ? state.profile.orders : [];
   const pendingQuoteCount = orders.filter((o) => o.status === "QUOTATION_SENT").length;
   const dueBillsCount = orders.filter((o) => o.is_billed && o.balance_due > 0).length;
 
@@ -183,7 +206,7 @@ function render() {
               </button>
               <span class="sync-pill ${state.online ? "online" : ""}">
                 <span class="sync-dot ${state.online ? "online" : ""}"></span>
-                ${state.online ? "Live" : "Sync"}
+                <span class="sync-label">${state.online ? "Live" : "Sync"}</span>
               </span>
             </div>
           </div>
@@ -308,10 +331,11 @@ function renderOnboarding() {
 function renderHomeTab() {
   const cur = state.settings.currency || "₹";
   const p = state.profile;
-  const ledger = p.ledger;
-  const orders = p.orders || [];
+  const ledger = p.ledger || { total_billed: 0, total_paid: 0, remaining_balance: 0 };
+  const orders = Array.isArray(p.orders) ? p.orders : [];
   const quotesToReview = orders.filter((o) => o.status === "QUOTATION_SENT");
-  const notifs = p.notifications || [];
+  const waitingQuotesCount = orders.filter((o) => o.status === "QUOTE_REQUESTED" || o.status === "CHANGES_REQUESTED").length;
+  const notifs = Array.isArray(p.notifications) ? p.notifications : [];
   const unread = p.unread_notifications || 0;
 
   return `
@@ -368,8 +392,8 @@ function renderHomeTab() {
         : `
       <div class="empty-box" style="margin-bottom:14px">
         <div style="font-weight:700;color:var(--ink);margin-bottom:4px">No quotes waiting for approval</div>
-        <div style="font-size:13px;margin-bottom:12px">Need toughened glass, mirrors, or custom partitions?</div>
-        <button type="button" class="btn btn-primary btn-sm" data-tab="order">+ Request a Glass Quote</button>
+        <div style="font-size:13px;margin-bottom:12px">${waitingQuotesCount > 0 ? `You have ${waitingQuotesCount} quote request(s) currently being priced by the shop.` : "Need toughened glass, mirrors, or custom partitions?"}</div>
+        <button type="button" class="btn btn-primary btn-sm" data-tab="${waitingQuotesCount > 0 ? "track" : "order"}">${waitingQuotesCount > 0 ? "Track Request Status" : "+ Request a Glass Quote"}</button>
       </div>
     `
     }
@@ -406,18 +430,19 @@ function renderHomeTab() {
 
 function renderQuoteApprovalCard(order, cur) {
   const timeline = formatOrderTimeline(order);
+  const items = Array.isArray(order.items) ? order.items : [];
   return `
     <div class="card">
       <div class="row-between">
         <div>
           <strong class="mono">${escapeHtml(order.order_number)}</strong>
-          <div class="tabular" style="font-size:12px;color:var(--muted)">${order.items.length} item(s) · ${order.total_sqft} sq.ft · ~${order.total_weight_kg || 0} kg${order.estimated_turnaround ? ` · ${escapeHtml(order.estimated_turnaround)}` : ""}</div>
+          <div class="tabular" style="font-size:12px;color:var(--muted)">${items.length} item(s) · ${order.total_sqft ?? 0} sq.ft · ~${order.total_weight_kg || 0} kg${order.estimated_turnaround ? ` · ${escapeHtml(order.estimated_turnaround)}` : ""}</div>
         </div>
         <span class="pill pill-amber">Quote Ready</span>
       </div>
       ${timeline ? `<div class="timeline-line">${escapeHtml(timeline)}</div>` : ""}
       <div style="margin:10px 0">
-        ${order.items
+        ${items
           .map(
             (it) => `
           <div class="item-mini-row">
@@ -669,8 +694,9 @@ function renderTrackCard(order, cur) {
 
 function renderBillsTab() {
   const cur = state.settings.currency || "₹";
-  const ledger = state.profile.ledger;
-  const billed = (state.profile.orders || []).filter((o) => o.is_billed);
+  const ledger = state.profile.ledger || { remaining_balance: 0 };
+  const orders = Array.isArray(state.profile.orders) ? state.profile.orders : [];
+  const billed = orders.filter((o) => o.is_billed);
 
   return `
     <div class="section-head">
@@ -689,6 +715,11 @@ function renderBillsTab() {
         <div style="font-size:13px">Approved quotes automatically generate itemized bills with UPI QR here.</div>
       </div>
     `
+    }
+    ${
+      state.profile.has_more_history
+        ? `<button type="button" class="btn btn-outline btn-block" data-action="load-more-history">Load Past Invoices (${(state.profile.total_orders_count || orders.length) - orders.length} older orders)</button>`
+        : ""
     }
   `;
 }
@@ -944,8 +975,10 @@ appEl.addEventListener("submit", async (e) => {
         },
       });
       setCustomerId(res.customer.customer_id);
+      state.historyLoaded = false;
       toast(`Welcome! ID ${res.customer.customer_id} created`, "success");
       await loadData();
+      syncRealtimeSubscription();
       render();
     } catch (err) {
       toast(err.message, "error");
@@ -958,8 +991,10 @@ appEl.addEventListener("submit", async (e) => {
     try {
       const res = await apiRequest("/api/customers/login", { method: "POST", body: { customer_id: cid } });
       setCustomerId(res.customer.customer_id);
+      state.historyLoaded = false;
       toast(`Signed in as ${res.customer.customer_id}`, "success");
       await loadData();
+      syncRealtimeSubscription();
       render();
     } catch (err) {
       toast(err.message, "error");
@@ -1033,12 +1068,17 @@ async function handleAction(el) {
     render();
   } else if (action === "load-more-history") {
     try {
+      state.historyLoaded = true;
       const full = await apiRequest(`/api/customers/${encodeURIComponent(state.customerId)}/profile?include_history=1`);
       state.profile = full;
       render();
     } catch (err) {
       toast(err.message, "error");
     }
+  } else if (action === "retry-load") {
+    await loadData();
+    syncRealtimeSubscription();
+    render();
   } else if (action === "install-app") {
     await promptInstall(() => {
       state.modalType = "ios-install";
@@ -1078,14 +1118,20 @@ async function handleAction(el) {
     try {
       const res = await apiRequest("/api/customers/login", { method: "POST", body: { customer_id: el.dataset.cid } });
       setCustomerId(res.customer.customer_id);
+      state.historyLoaded = false;
       await loadData();
+      syncRealtimeSubscription();
       render();
     } catch (err) {
       toast(err.message, "error");
     }
   } else if (action === "logout") {
+    closeRealtime();
     setCustomerId("");
     state.profile = null;
+    state.historyLoaded = false;
+    state.loadError = "";
+    state.online = false;
     state.tab = "home";
     await loadData();
     render();
@@ -1171,10 +1217,11 @@ modalEl.addEventListener("click", (e) => {
   if (target) handleAction(target);
 });
 
-async function boot() {
-  initPwa("/customer-app/sw.js", "/customer-app/", () => render());
-  await loadData();
-  render();
+function syncRealtimeSubscription() {
+  if (!state.customerId || !state.profile) {
+    closeRealtime();
+    return;
+  }
   subscribeRealtime(
     async (ev) => {
       if (!state.customerId) return;
@@ -1186,14 +1233,20 @@ async function boot() {
     (online) => {
       state.online = online;
       const pill = document.querySelector(".sync-pill");
+      const label = pill?.querySelector(".sync-label");
       const dot = document.querySelector(".sync-dot");
-      if (pill) {
-        pill.classList.toggle("online", online);
-        pill.lastChild.textContent = online ? " Live" : " Sync";
-      }
+      if (pill) pill.classList.toggle("online", online);
+      if (label) label.textContent = online ? "Live" : "Sync";
       if (dot) dot.classList.toggle("online", online);
     }
   );
+}
+
+async function boot() {
+  initPwa("/customer-app/sw.js", "/customer-app/", () => render());
+  await loadData();
+  render();
+  syncRealtimeSubscription();
 }
 
 boot();
